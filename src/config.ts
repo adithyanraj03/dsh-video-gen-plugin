@@ -1,6 +1,7 @@
 /** Bundle configuration: a list of user-supplied video endpoints. */
 import z from '@deepseek-ai/schemastery'
 import {
+  API_FORMAT_VALUES,
   DEFAULT_FPS,
   DEFAULT_JOB_HISTORY,
   DEFAULT_JOB_TIMEOUT_MS,
@@ -17,6 +18,7 @@ import {
   TOOL_NAME_SETS,
   TOOL_NAME_SET_VALUES,
   defaultKeyRef,
+  type ApiFormat,
   type Orientation,
   type ToolNameSet,
 } from './shared.js'
@@ -54,6 +56,8 @@ export interface VideoConnection {
   fps?: number
   orientation?: Orientation
   enhance?: boolean
+  apiFormat?: ApiFormat
+  requireUserConfirm?: boolean
 }
 
 export interface Config {
@@ -105,6 +109,10 @@ export interface Config {
   jobHistory?: number
   /** `generic` claims the verb family; any other value namespaces every tool name. */
   toolNameSet?: ToolNameSet
+  /** Require confirmation before submitting paid renders (e.g. AutoDL H3). */
+  requireUserConfirm?: boolean
+  /** Maximum estimated CNY per job before confirmation or rejection. */
+  maxEstimatedCny?: number
 }
 
 // The schema of one endpoint row. Its fields are deliberately NOT volatile:
@@ -121,6 +129,8 @@ const CONNECTION_SCHEMA = z.object({
   fps: z.number().min(MIN_FPS).max(MAX_FPS),
   orientation: z.union(ORIENTATIONS),
   enhance: z.boolean(),
+  apiFormat: z.union(API_FORMAT_VALUES),
+  requireUserConfirm: z.boolean(),
 })
 
 export const Config = z.object({
@@ -147,6 +157,8 @@ export const Config = z.object({
   resumeJobs: volatile(z.boolean().default(true)),
   jobHistory: volatile(z.number().min(5).max(500).default(DEFAULT_JOB_HISTORY)),
   toolNameSet: volatile(z.union(TOOL_NAME_SET_VALUES).default('generic')),
+  requireUserConfirm: volatile(z.boolean().default(true)),
+  maxEstimatedCny: volatile(z.number().min(0.05).max(50).default(2.0)),
 }) as unknown as z<Config>
 
 /** One configured endpoint with its defaults already merged. */
@@ -167,6 +179,9 @@ export interface VideoTarget {
   jobTimeoutMs: number
   maxVideoBytes: number
   saveThumbnail: boolean
+  apiFormat?: ApiFormat
+  requireUserConfirm: boolean
+  maxEstimatedCny: number
 }
 
 /** Settings-page guidance shared by every "nothing configured" error. */
@@ -190,6 +205,8 @@ export function usableConnections(config: Config): VideoConnection[] {
       ...(raw.fps === undefined ? {} : { fps: raw.fps }),
       ...(raw.orientation === undefined ? {} : { orientation: raw.orientation }),
       ...(raw.enhance === undefined ? {} : { enhance: raw.enhance }),
+      ...(raw.apiFormat === undefined ? {} : { apiFormat: raw.apiFormat }),
+      ...(raw.requireUserConfirm === undefined ? {} : { requireUserConfirm: raw.requireUserConfirm }),
     })
   }
   // The config-only fallback still works for a hand-written cordis.patch.yml.
@@ -262,11 +279,16 @@ export function resolveVideoTarget(config: Config, connectionId?: string, modelO
     jobTimeoutMs: config.jobTimeoutMs ?? DEFAULT_JOB_TIMEOUT_MS,
     maxVideoBytes: config.maxVideoBytes ?? DEFAULT_MAX_VIDEO_BYTES,
     saveThumbnail: config.saveThumbnail ?? true,
+    apiFormat: picked.apiFormat ?? 'auto',
+    requireUserConfirm: picked.requireUserConfirm ?? config.requireUserConfirm ?? true,
+    maxEstimatedCny: typeof config.maxEstimatedCny === 'number' && Number.isFinite(config.maxEstimatedCny)
+      ? Math.min(50, Math.max(0.05, config.maxEstimatedCny))
+      : 2.0,
   }
 }
 
 /** Tool names this build registers. */
-export function toolNames(config: Config): { generate: string; status: string; cancel: string } {
+export function toolNames(config: Config): { prepare: string; generate: string; status: string; cancel: string } {
   const set = config.toolNameSet ?? 'generic'
   return TOOL_NAME_SETS[set === 'generic' ? 'generic' : 'prefixed']
 }

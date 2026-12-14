@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/index.js'
 import { CANCEL_ROUTE, CREDENTIAL_ROUTE, JOBS_ROUTE, MODELS_ROUTE, SETTINGS_HEALTH_ROUTE, TEST_CONNECTION_ROUTE, THUMB_ROUTE, VIDEO_ROUTE } from '../src/shared.js'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 /** Minimal cordis Context with just the surfaces this fiber touches. */
 function fakeContext(options: { withWeb?: boolean; settingsInstaller?: boolean } = {}) {
@@ -46,15 +50,16 @@ function fakeContext(options: { withWeb?: boolean; settingsInstaller?: boolean }
 }
 
 describe('fiber registration', () => {
-  it('registers the three generic tools with concrete descriptions', () => {
+  it('registers the four generic tools with concrete descriptions', () => {
     const { ctx, tools } = fakeContext()
     apply(ctx, {})
-    expect(Object.keys(tools).sort()).toEqual(['cancel_video', 'check_video', 'generate_video'])
+    expect(Object.keys(tools).sort()).toEqual(['cancel_video', 'check_video', 'generate_video', 'prepare_video'])
     for (const tool of Object.values(tools)) {
       expect(tool.description.length).toBeGreaterThan(40)
       expect(tool.description.length).toBeLessThan(1200)
     }
     expect(Object.keys((tools.generate_video!.parameters as { properties: Record<string, unknown> }).properties)).toContain('prompt')
+    expect(Object.keys((tools.prepare_video!.parameters as { properties: Record<string, unknown> }).properties)).toContain('prompt')
   })
 
   it('never exposes a boolean tool parameter, which the harness refuses to model well', () => {
@@ -74,7 +79,7 @@ describe('fiber registration', () => {
   it('honours the prefixed tool-name family', () => {
     const { ctx, tools } = fakeContext()
     apply(ctx, { toolNameSet: 'prefixed' })
-    expect(Object.keys(tools).sort()).toEqual(['videogen_cancel_video', 'videogen_check_video', 'videogen_generate_video'])
+    expect(Object.keys(tools).sort()).toEqual(['videogen_cancel_video', 'videogen_check_video', 'videogen_generate_video', 'videogen_prepare_video'])
   })
 
   it('registers every browser route exactly once', () => {
@@ -87,7 +92,7 @@ describe('fiber registration', () => {
   it('still loads without a web server, so headless profiles keep the tools', () => {
     const { ctx, tools, routes } = fakeContext({ withWeb: false })
     apply(ctx, {})
-    expect(Object.keys(tools)).toHaveLength(3)
+    expect(Object.keys(tools)).toHaveLength(4)
     expect(routes).toHaveLength(0)
   })
 
@@ -123,6 +128,38 @@ describe('tool execute guards', () => {
     apply(ctx, {})
     await expect(tools.check_video!.execute({ job_id: 'video_missing' }, { signal: new AbortController().signal }))
       .rejects.toThrow()
+  })
+
+  it('enforces the confirmation gate by default and allows either plan_id+user_confirmed or requireUserConfirm=false', async () => {
+    const fetchSpy = vi.fn(async (_input: string, init?: RequestInit) => {
+      if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+        return new Response(JSON.stringify({ id: 'video_ok', status: 'queued', progress: 0 }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ id: 'video_ok', status: 'cancelled', progress: 0 }), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchSpy)
+    const postCalls = () => fetchSpy.mock.calls.filter(([, init]) => (init?.method ?? 'GET').toUpperCase() === 'POST')
+
+    const guarded = fakeContext()
+    apply(guarded.ctx, { baseUrl: 'https://video.test/v1', model: 'video-model', saveToWorkspace: false })
+    await expect(guarded.tools.generate_video!.execute({ prompt: 'a boat at dawn', wait: 'none' }, { signal: new AbortController().signal }))
+      .rejects.toThrow(/awaiting_confirmation|prepare_video/)
+    expect(postCalls()).toHaveLength(0)
+
+    const prepared = await guarded.tools.prepare_video!.execute({ prompt: 'a boat at dawn' }, { signal: new AbortController().signal }) as { planId: string }
+    expect(postCalls()).toHaveLength(0)
+
+    const res = await guarded.tools.generate_video!.execute(
+      { prompt: 'a boat at dawn', plan_id: prepared.planId, user_confirmed: true, wait: 'none' },
+      { signal: new AbortController().signal },
+    ) as { jobId: string }
+    expect(res.jobId).toBe('video_ok')
+    expect(postCalls()).toHaveLength(1)
+
+    const unguarded = fakeContext()
+    apply(unguarded.ctx, { baseUrl: 'https://video.test/v1', model: 'video-model', requireUserConfirm: false, saveToWorkspace: false } as never)
+    const direct = await unguarded.tools.generate_video!.execute({ prompt: 'a boat at dusk', wait: 'none' }, { signal: new AbortController().signal }) as { jobId: string }
+    expect(direct.jobId).toBe('video_ok')
   })
 })
 

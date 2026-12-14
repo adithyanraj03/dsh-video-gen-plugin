@@ -36,6 +36,11 @@ export interface SubmitRequest {
   enhance: boolean
   negativePrompt?: string
   reference?: ReferenceImage
+  references?: ReferenceImage[]
+  resolutionOverride?: string
+  mode?: string
+  estimatedCny?: number
+  workflowResolution?: string
 }
 
 export interface JobStoreOptions {
@@ -136,6 +141,9 @@ export function toJobView(record: VideoJobRecord): VideoJobView {
     ...(record.videoFile === undefined ? {} : { videoName: safeFileName(record.videoFile.split(/[\\/]/).pop() ?? 'video.mp4') }),
     ...(record.thumbFile === undefined ? {} : { thumbName: safeFileName(record.thumbFile.split(/[\\/]/).pop() ?? 'thumb.jpg') }),
     ...(record.error === undefined ? {} : { error: record.error }),
+    ...(record.referenceCount === undefined ? {} : { referenceCount: record.referenceCount }),
+    ...(record.estimatedCny === undefined ? {} : { estimatedCny: record.estimatedCny }),
+    ...(record.workflowResolution === undefined ? {} : { workflowResolution: record.workflowResolution }),
   }
 }
 
@@ -242,6 +250,9 @@ export class VideoJobStore {
       ...(record.thumbSavedTo === undefined ? {} : { thumbSavedTo: record.thumbSavedTo }),
       ...(record.error === undefined ? {} : { error: record.error }),
       ...(record.errorCode === undefined ? {} : { errorCode: record.errorCode }),
+      ...(typeof record.referenceCount === 'number' ? { referenceCount: record.referenceCount } : {}),
+      ...(typeof record.estimatedCny === 'number' ? { estimatedCny: record.estimatedCny } : {}),
+      ...(typeof record.workflowResolution === 'string' && record.workflowResolution.length > 0 ? { workflowResolution: record.workflowResolution } : {}),
     }
   }
 
@@ -287,6 +298,13 @@ export class VideoJobStore {
   async submit(request: SubmitRequest, signal?: AbortSignal): Promise<VideoJobRecord> {
     await this.load()
     const client = await this.options.client()
+    const references = request.references !== undefined && request.references.length > 0
+      ? request.references
+      : request.reference !== undefined
+        ? [request.reference]
+        : []
+    const primaryReference = request.reference ?? references[0]
+    const referenceCount = request.references?.length ?? (request.reference !== undefined ? 1 : 0)
     const job = await createVideo(client, {
       model: request.model,
       prompt: request.prompt,
@@ -296,7 +314,13 @@ export class VideoJobStore {
       ...(request.seed === undefined ? {} : { seed: request.seed }),
       enhance: request.enhance,
       ...(request.negativePrompt === undefined ? {} : { negativePrompt: request.negativePrompt }),
-    }, { ...(request.reference === undefined ? {} : { reference: request.reference }), ...(signal === undefined ? {} : { signal }) })
+      ...(request.resolutionOverride === undefined ? {} : { resolutionOverride: request.resolutionOverride }),
+      ...(request.mode === undefined ? {} : { mode: request.mode }),
+    }, {
+      ...(primaryReference === undefined ? {} : { reference: primaryReference }),
+      ...(references.length === 0 ? {} : { references }),
+      ...(signal === undefined ? {} : { signal }),
+    })
 
     const now = this.now()
     const record: VideoJobRecord = {
@@ -314,7 +338,11 @@ export class VideoJobStore {
       ...(job.seed ?? request.seed === undefined ? {} : { seed: job.seed ?? (request.seed as number) }),
       enhance: request.enhance,
       ...(request.negativePrompt === undefined ? {} : { negativePrompt: request.negativePrompt }),
-      fromPicture: job.fromPicture ?? request.reference !== undefined,      createdAt: job.createdAt ?? now,
+      fromPicture: job.fromPicture ?? referenceCount > 0,
+      referenceCount,
+      ...(request.estimatedCny === undefined ? {} : { estimatedCny: request.estimatedCny }),
+      ...(request.workflowResolution === undefined ? {} : { workflowResolution: request.workflowResolution }),
+      createdAt: job.createdAt ?? now,
       updatedAt: now,
     }
     this.records.set(record.id, record)

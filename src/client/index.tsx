@@ -13,7 +13,16 @@ export const name = 'dsh-video-gen-plugin/client'
 export const inject = ['slots', 'locale']
 
 /** Every tool name that renders the result card, including the prefixed family. */
-const TOOL_KEYS = ['generate_video', 'check_video', 'cancel_video', 'videogen_generate_video', 'videogen_check_video', 'videogen_cancel_video'] as const
+const TOOL_KEYS = [
+  'prepare_video',
+  'generate_video',
+  'check_video',
+  'cancel_video',
+  'videogen_prepare_video',
+  'videogen_generate_video',
+  'videogen_check_video',
+  'videogen_cancel_video',
+] as const
 
 /** Tool names that start a render; their settled results promote to a chat row. */
 const GENERATE_KEYS = new Set<string>(['generate_video', 'videogen_generate_video'])

@@ -10,6 +10,7 @@ import { credentialRef, isCredentialRefName } from '@deepseek-ai/dsh-credentials
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { normalizeBaseUrl } from './config.js'
 import { KEY_SETTINGS_HINT } from './credentials.js'
+import type { ApiFormat } from './shared.js'
 import { VideoApiError, createClient, getModels } from './video-api.js'
 import { jsonError, readJsonBody, sameOrigin, queryOf } from './video-route.js'
 
@@ -79,8 +80,10 @@ export async function serveModels(req: IncomingMessage, res: ServerResponse, opt
     })
     return
   }
+  const rawFormat = field(body, 'apiFormat')
+  const apiFormat: ApiFormat = rawFormat === 'openai' || rawFormat === 'autodl-h3' || rawFormat === 'auto' ? rawFormat : 'auto'
   try {
-    const client = createClient({ baseURL, token })
+    const client = createClient({ baseURL, token, apiFormat })
     const models = await getModels(client)
     respond(res, 200, { ok: true, baseUrl: baseURL, models })
   } catch (error) {

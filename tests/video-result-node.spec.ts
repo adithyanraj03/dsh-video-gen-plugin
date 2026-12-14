@@ -38,6 +38,21 @@ describe('videoResultsFromMeta', () => {
     expect(plain?.savedTo).toBeUndefined()
   })
 
+  it('forwards referenceCount, estimatedCny, and workflowResolution when present', () => {
+    const [result] = videoResultsFromMeta(meta({
+      jobId: '123e4567-e89b-12d3-a456-426614174000',
+      referenceCount: 3,
+      estimatedCny: 0.9,
+      workflowResolution: '480p横',
+    }))
+    expect(result).toMatchObject({
+      jobId: '123e4567-e89b-12d3-a456-426614174000',
+      referenceCount: 3,
+      estimatedCny: 0.9,
+      workflowResolution: '480p横',
+    })
+  })
+
   it('rejects the other presentation kinds, missing ids, and unknown states', () => {
     expect(videoResultsFromMeta(meta({ kind: 'dsh-video-gen-check' }))).toEqual([])
     expect(videoResultsFromMeta(meta({ kind: 'dsh-video-gen-list', jobs: [] }))).toEqual([])
@@ -85,6 +100,21 @@ describe('videoResultsFromPtcDispatch', () => {
     expect(videoResultsFromPtcDispatch(dispatch('Video ready (5s at 720p) as job video_1a2b3c4d5e6f.', { name: 'generate_image' }))).toEqual([])
     expect(videoResultsFromPtcDispatch(dispatch('Nothing to see here.'))).toEqual([])
     expect(videoResultsFromPtcDispatch({ type: 'tool/result', seq: 1, data: {} })).toEqual([])
+  })
+
+  it('parses AutoDL UUID job ids across completed, queued/in_progress, and failed PTC summaries', () => {
+    const uuid = '123e4567-e89b-12d3-a456-426614174000'
+    const [done] = videoResultsFromPtcDispatch(dispatch(
+      `Video ready (5s at 480p横, 3 ref(s), est. ¥0.90) as job ${uuid}.\nPrompt: a lighthouse in a storm`,
+      { arguments: { prompt: 'a lighthouse in a storm', source_paths: ['a.png', 'b.png', 'c.png'] } },
+    ))
+    expect(done).toMatchObject({ jobId: uuid, status: 'completed', referenceCount: 3 })
+
+    const [running] = videoResultsFromPtcDispatch(dispatch(`Video job ${uuid} is still in_progress (45%, running).`))
+    expect(running).toMatchObject({ jobId: uuid, status: 'in_progress' })
+
+    const [failed] = videoResultsFromPtcDispatch(dispatch(`Video job ${uuid} failed (5s at 480p横): error`))
+    expect(failed).toMatchObject({ jobId: uuid, status: 'failed' })
   })
 })
 
@@ -224,7 +254,19 @@ describe('readVideoArgs', () => {
 
 describe('videoMetaFromPresentation', () => {
   it('maps a stored presentation onto the card meta shape', () => {
-    const result = videoMetaFromPresentation({ jobId: 'video_1', status: 'in_progress', prompt: 'p', seconds: 5, size: '720p', seed: 9, createdAt: 123, savedTo: 'B:\\x\\v.mp4' })
+    const result = videoMetaFromPresentation({
+      jobId: 'video_1',
+      status: 'in_progress',
+      prompt: 'p',
+      seconds: 5,
+      size: '720p',
+      seed: 9,
+      referenceCount: 3,
+      estimatedCny: 0.9,
+      workflowResolution: '480p横',
+      createdAt: 123,
+      savedTo: 'B:\\x\\v.mp4',
+    })
     expect(result).toEqual({
       kind: 'dsh-video-gen',
       jobId: 'video_1',
@@ -233,6 +275,9 @@ describe('videoMetaFromPresentation', () => {
       seconds: 5,
       size: '720p',
       seed: 9,
+      referenceCount: 3,
+      estimatedCny: 0.9,
+      workflowResolution: '480p横',
       createdAt: 123,
       savedTo: 'B:\\x\\v.mp4',
     })

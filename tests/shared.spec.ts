@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  API_FORMAT_VALUES,
   DEFAULT_FPS,
   DEFAULT_SECONDS,
+  MAX_AUTODL_PROMPT_CHARS,
+  MAX_AUTODL_REFERENCES,
+  PREFIXED_TOOL_NAMES,
+  TOOL_NAME_SETS,
   clampFps,
   clampSeconds,
   formatDuration,
@@ -15,6 +20,9 @@ import {
   sizeFromReference,
   snapSize,
   videoFileStem,
+  type ApiFormat,
+  type VideoJobRecord,
+  type VideoJobView,
 } from '../src/shared.js'
 
 describe('normalizeVideoSize', () => {
@@ -127,6 +135,62 @@ describe('job matching', () => {
 describe('file naming and misc helpers', () => {
   it('builds a sortable, unique stem', () => {
     expect(videoFileStem({ id: 'video_0123456789abcdef', createdAt: Date.UTC(2026, 0, 2, 3, 4, 5) })).toBe('video-20260102T030405-89abcdef')
+    expect(videoFileStem({ id: 'bf8c1056-1234-4abc-8def-0123456789ab', createdAt: Date.UTC(2026, 0, 2, 3, 4, 5) })).toBe('video-20260102T030405-456789ab')
+    expect(videoFileStem({ id: 'bf8c1056-1234-4abc-8def-0123abcd', createdAt: Date.UTC(2026, 0, 2, 3, 4, 5) })).toBe('video-20260102T030405-0123abcd')
+  })
+
+  it('exposes AutoDL constants, apiFormat values, and prepare tool names', () => {
+    const formats: readonly ApiFormat[] = API_FORMAT_VALUES
+    expect(formats).toEqual(['auto', 'openai', 'autodl-h3'])
+    expect(MAX_AUTODL_PROMPT_CHARS).toBe(20000)
+    expect(MAX_AUTODL_REFERENCES).toBe(9)
+    expect(TOOL_NAME_SETS.generic).toEqual({
+      prepare: 'prepare_video',
+      generate: 'generate_video',
+      status: 'check_video',
+      cancel: 'cancel_video',
+    })
+    expect(PREFIXED_TOOL_NAMES).toEqual({
+      prepare: 'videogen_prepare_video',
+      generate: 'videogen_generate_video',
+      status: 'videogen_check_video',
+      cancel: 'videogen_cancel_video',
+    })
+    const record: VideoJobRecord = {
+      id: 'bf8c1056-1234-4abc-8def-0123456789ab',
+      provider: 'autodl',
+      model: 'minimax_h3_801',
+      prompt: 'test',
+      status: 'queued',
+      progress: 5,
+      seconds: 5,
+      size: '1088p横',
+      enhance: false,
+      fromPicture: true,
+      referenceCount: 3,
+      estimatedCny: 0.35,
+      workflowResolution: '1088p横(1920*1088)',
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const view: VideoJobView = {
+      id: record.id,
+      model: record.model,
+      prompt: record.prompt,
+      status: record.status,
+      progress: record.progress,
+      seconds: record.seconds,
+      size: record.size,
+      fromPicture: record.fromPicture,
+      referenceCount: record.referenceCount,
+      estimatedCny: record.estimatedCny,
+      workflowResolution: record.workflowResolution,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    }
+    expect(view.referenceCount).toBe(3)
+    expect(view.estimatedCny).toBe(0.35)
+    expect(view.workflowResolution).toBe('1088p横(1920*1088)')
   })
 
   it('strips path separators from server names', () => {

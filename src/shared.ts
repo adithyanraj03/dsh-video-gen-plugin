@@ -66,6 +66,12 @@ export const MIN_FPS = 8
 export const MAX_FPS = 50
 export const DEFAULT_FPS = 24
 export const MAX_PROMPT_CHARS = 8000
+export const MAX_AUTODL_PROMPT_CHARS = 20000
+export const MAX_AUTODL_REFERENCES = 9
+
+/** Wire format spoken by a video endpoint. `auto` infers from the base URL. */
+export const API_FORMAT_VALUES = ['auto', 'openai', 'autodl-h3'] as const
+export type ApiFormat = (typeof API_FORMAT_VALUES)[number]
 
 /** One start-frame picture per job, at most this big, in one of these formats. */
 export const MAX_REFERENCE_BYTES = 20 * 1024 * 1024
@@ -111,12 +117,13 @@ export const DEFAULT_JOB_HISTORY = 50
 export const TOOL_NAME_SET_VALUES = ['generic', 'prefixed'] as const
 export type ToolNameSet = (typeof TOOL_NAME_SET_VALUES)[number]
 export const PREFIXED_TOOL_NAMES = {
+  prepare: 'videogen_prepare_video',
   generate: 'videogen_generate_video',
   status: 'videogen_check_video',
   cancel: 'videogen_cancel_video',
 } as const
-export const TOOL_NAME_SETS: Record<ToolNameSet, { generate: string; status: string; cancel: string }> = {
-  generic: { generate: 'generate_video', status: 'check_video', cancel: 'cancel_video' },
+export const TOOL_NAME_SETS: Record<ToolNameSet, { prepare: string; generate: string; status: string; cancel: string }> = {
+  generic: { prepare: 'prepare_video', generate: 'generate_video', status: 'check_video', cancel: 'cancel_video' },
   prefixed: PREFIXED_TOOL_NAMES,
 }
 
@@ -150,6 +157,9 @@ export interface VideoJobRecord {
   enhance: boolean
   negativePrompt?: string
   fromPicture: boolean
+  referenceCount?: number
+  estimatedCny?: number
+  workflowResolution?: string
   createdAt: number
   updatedAt: number
   completedAt?: number
@@ -175,6 +185,9 @@ export interface VideoJobView {
   size: string
   seed?: number
   fromPicture: boolean
+  referenceCount?: number
+  estimatedCny?: number
+  workflowResolution?: string
   createdAt: number
   updatedAt: number
   videoName?: string
@@ -271,7 +284,7 @@ export function sizeFromReference(width: number, height: number, size: string | 
  */
 export function videoFileStem(record: { id: string; createdAt?: number }, now: number = Date.now()): string {
   const stamp = new Date(record.createdAt ?? now).toISOString().replace(/[-:]/g, '').replace(/\..+$/, '')
-  const suffix = record.id.replace(/^video_/, '').slice(-8)
+  const suffix = record.id.replace(/^video_/, '').replace(/-/g, '').slice(-8)
   return `video-${stamp}-${suffix}`
 }
 

@@ -208,9 +208,10 @@ export interface JobFileSource {
  */
 async function fileForJobSuffix(dir: string, jobId: string, extension: '.mp4' | '.jpg'): Promise<string | undefined> {
   const suffix = jobId.replace(/^video_/, '').slice(-8)
-  if (!/^[0-9a-f]{8}$/.test(suffix)) return undefined
+  if (!/^[0-9a-f]{8}$/i.test(suffix)) return undefined
   const names = await readdir(dir).catch(() => [] as string[])
-  const pattern = new RegExp(`^video-\\d{8}T\\d{6}-${suffix}\\.${extension.slice(1)}$`)
+  const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp(`^video-\\d{8}T\\d{6}-${escaped}\\.${extension.slice(1)}$`, 'i')
   const matches = names.filter(name => pattern.test(name))
   return matches.length === 1 ? matches[0] : undefined
 }
