@@ -3,7 +3,7 @@ import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { ImageAttachmentRef, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock, Message } from '@deepseek-ai/dsh-llm'
-import { MAX_REFERENCE_BYTES, REFERENCE_MEDIA_TYPES, type ReferenceMediaType } from './shared.js'
+import { MAX_AUTODL_REFERENCES, MAX_REFERENCE_BYTES, REFERENCE_MEDIA_TYPES, type ReferenceMediaType } from './shared.js'
 import type { ReferenceImage } from './video-api.js'
 
 /** A resolved start frame, with the metadata the size matcher and form need. */
@@ -289,4 +289,68 @@ export async function resolveReference(input: {
     sourcePath: input.sourcePath ?? '',
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   })
+}
+
+/** Read a single picture from an absolute path or a workspace-relative path. */
+async function referenceFromAnyPath(input: {
+  agent?: ReferenceAgent | undefined
+  sourcePath: string
+  signal?: AbortSignal | undefined
+}): Promise<ResolvedReference> {
+  const requested = input.sourcePath.trim()
+  if (requested.length === 0) throw new Error('source_paths contains an empty path; pass PNG/JPEG/WebP file paths.')
+  const workspaceRoot = input.agent?.session.header?.cwd
+  const candidate = isAbsolute(requested)
+    ? resolve(requested)
+    : workspaceRoot !== undefined
+      ? resolve(resolve(workspaceRoot), requested)
+      : resolve(requested)
+  let realCandidate: string
+  try {
+    realCandidate = await realpath(candidate)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new Error(`reference image path "${requested}" does not exist.`)
+    }
+    throw error
+  }
+  const info = await stat(realCandidate)
+  if (!info.isFile()) throw new Error(`reference image path "${requested}" is not a file.`)
+  const data = new Uint8Array(await readFile(realCandidate, { ...(input.signal === undefined ? {} : { signal: input.signal }) }))
+  return referenceFromBytes(data, realCandidate, realCandidate)
+}
+
+/**
+ * Resolve 0..9 reference images for single-frame or multi-reference workflows.
+ *
+ * When `sourcePaths` is provided and non-empty (1..9 entries), every path is
+ * checked for existence and validated as PNG/JPEG/WebP (supporting both
+ * workspace-relative and absolute paths). Otherwise falls back to
+ * `resolveReference(...)`.
+ */
+export async function resolveReferences(input: {
+  agent?: ReferenceAgent | undefined
+  attachments: ReferenceStore
+  imageUrl?: string | undefined
+  sourceAttachmentId?: string | undefined
+  sourcePath?: string | undefined
+  sourcePaths?: string[] | undefined
+  signal?: AbortSignal | undefined
+}): Promise<ResolvedReference[]> {
+  if (input.sourcePaths !== undefined && input.sourcePaths.length > 0) {
+    if (input.sourcePaths.length > MAX_AUTODL_REFERENCES) {
+      throw new Error(`at most ${String(MAX_AUTODL_REFERENCES)} reference images are supported (got ${String(input.sourcePaths.length)}).`)
+    }
+    const resolved: ResolvedReference[] = []
+    for (const sourcePath of input.sourcePaths) {
+      resolved.push(await referenceFromAnyPath({
+        ...(input.agent === undefined ? {} : { agent: input.agent }),
+        sourcePath,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      }))
+    }
+    return resolved
+  }
+  const single = await resolveReference(input)
+  return single === undefined ? [] : [single]
 }

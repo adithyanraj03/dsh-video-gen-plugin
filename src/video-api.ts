@@ -17,8 +17,18 @@ import {
   MAX_WIDTH,
   MIN_FPS,
   MIN_SECONDS,
+  type ApiFormat,
   type Orientation,
 } from './shared.js'
+import {
+  autodlCancelVideo,
+  autodlCreateVideo,
+  autodlDownloadContent,
+  autodlGetVideo,
+  autodlListModels,
+  autodlListVideos,
+  isAutoDLBaseUrl,
+} from './autodl-h3.js'
 
 /** Every control-plane call goes through this shape so tests can substitute it. */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
@@ -63,6 +73,7 @@ export interface VideoApiClient {
   baseURL: string
   token: string
   fetchFn: FetchLike
+  apiFormat?: 'openai' | 'autodl-h3'
 }
 
 /** Host name of an endpoint, for messages that must name who refused. */
@@ -75,12 +86,21 @@ export function endpointLabel(baseURL: string): string {
 }
 
 /** Build a client; the base URL must already be trimmed of trailing slashes. */
-export function createClient(options: { baseURL: string; token: string; fetchFn?: FetchLike }): VideoApiClient {
+export function createClient(options: {
+  baseURL: string
+  token: string
+  fetchFn?: FetchLike | undefined
+  apiFormat?: ApiFormat | undefined
+}): VideoApiClient {
   const baseURL = options.baseURL.trim().replace(/\/+$/, '')
   const token = options.token.trim()
   if (baseURL.length === 0) throw new VideoApiError('the video client needs a base URL.', 0, 'invalid_base_url', false)
   if (token.length === 0) throw new VideoApiError('the video client needs a bearer token.', 401, 'no_token', false)
-  return { baseURL, token, fetchFn: options.fetchFn ?? ((input, init) => fetch(input, init)) }
+  const requested = options.apiFormat ?? 'auto'
+  const apiFormat: 'openai' | 'autodl-h3' = requested === 'auto'
+    ? (isAutoDLBaseUrl(baseURL) ? 'autodl-h3' : 'openai')
+    : requested
+  return { baseURL, token, fetchFn: options.fetchFn ?? ((input, init) => fetch(input, init)), apiFormat }
 }
 
 /** Link an optional external abort to a hard per-call deadline. */
@@ -352,17 +372,26 @@ async function requestJson(client: VideoApiClient, method: string, path: string,
 }
 
 /** Queue one clip. A start frame travels as multipart; otherwise the JSON body is used. */
-export async function createVideo(client: VideoApiClient, request: Parameters<typeof buildCreateBody>[0], options: {
-  reference?: ReferenceImage
-  signal?: AbortSignal
-  FormDataImpl?: typeof FormData
-} = {}): Promise<RemoteVideoJob> {
-  const body = buildCreateBody(options.reference === undefined
+export async function createVideo(
+  client: VideoApiClient,
+  request: Parameters<typeof buildCreateBody>[0] & { resolutionOverride?: string | undefined; mode?: string | undefined },
+  options: {
+    reference?: ReferenceImage | undefined
+    references?: ReferenceImage[] | undefined
+    signal?: AbortSignal | undefined
+    FormDataImpl?: typeof FormData | undefined
+  } = {},
+): Promise<RemoteVideoJob> {
+  if (client.apiFormat === 'autodl-h3') {
+    return await autodlCreateVideo(client, request, options)
+  }
+  const ref = options.reference ?? options.references?.[0]
+  const body = buildCreateBody(ref === undefined
     ? request
-    : { ...request, referenceDataUrl: referenceDataUrl(options.reference) })
-  const form = options.reference === undefined
+    : { ...request, referenceDataUrl: referenceDataUrl(ref) })
+  const form = ref === undefined
     ? undefined
-    : buildReferenceForm(body, options.reference, options.FormDataImpl)
+    : buildReferenceForm(body, ref, options.FormDataImpl)
   const payload = await requestJson(client, 'POST', '/videos', {
     ...(form === undefined ? { body } : { form }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -372,11 +401,17 @@ export async function createVideo(client: VideoApiClient, request: Parameters<ty
 
 /** Read one job's current state. */
 export async function getVideo(client: VideoApiClient, id: string, signal?: AbortSignal): Promise<RemoteVideoJob> {
+  if (client.apiFormat === 'autodl-h3') {
+    return await autodlGetVideo(client, id, signal)
+  }
   return parseJob(await requestJson(client, 'GET', `/videos/${encodeURIComponent(id)}`, { ...(signal === undefined ? {} : { signal }) }))
 }
 
 /** Most recent jobs the server still knows about. */
 export async function listVideos(client: VideoApiClient, limit: number = 20, signal?: AbortSignal): Promise<RemoteVideoJob[]> {
+  if (client.apiFormat === 'autodl-h3') {
+    return await autodlListVideos(client, limit, signal)
+  }
   const payload = await requestJson(client, 'GET', `/videos?limit=${String(Math.max(1, Math.min(100, Math.round(limit))))}`, { ...(signal === undefined ? {} : { signal }) })
   const record = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {}
   const data = Array.isArray(record.data) ? record.data : []
@@ -385,11 +420,17 @@ export async function listVideos(client: VideoApiClient, limit: number = 20, sig
 
 /** Cancel a queued or running job; a finished one is a no-op upstream. */
 export async function cancelVideo(client: VideoApiClient, id: string, signal?: AbortSignal): Promise<void> {
+  if (client.apiFormat === 'autodl-h3') {
+    return await autodlCancelVideo(client, id, signal)
+  }
   await requestJson(client, 'DELETE', `/videos/${encodeURIComponent(id)}`, { ...(signal === undefined ? {} : { signal }) })
 }
 
 /** Model ids the server reports, filtered to the video kind when it labels them. */
 export async function getModels(client: VideoApiClient, signal?: AbortSignal): Promise<string[]> {
+  if (client.apiFormat === 'autodl-h3') {
+    return await autodlListModels(client, signal)
+  }
   const payload = await requestJson(client, 'GET', '/models', { ...(signal === undefined ? {} : { signal }) })
   const record = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {}
   const data = Array.isArray(record.data) ? record.data : Array.isArray(payload) ? payload : []
@@ -412,6 +453,9 @@ export async function downloadContent(client: VideoApiClient, id: string, option
   signal?: AbortSignal
   timeoutMs?: number
 }): Promise<Uint8Array> {
+  if (client.apiFormat === 'autodl-h3') {
+    return await autodlDownloadContent(client, id, options)
+  }
   const kind = options.kind ?? 'video'
   const path = `/videos/${encodeURIComponent(id)}/content${kind === 'thumbnail' ? '?variant=thumbnail' : ''}`
   const timer = deadline(options.signal, options.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS)

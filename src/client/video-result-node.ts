@@ -17,6 +17,9 @@ export interface VideoResultPresentation {
   readonly seconds?: number
   readonly size?: string
   readonly seed?: number
+  readonly referenceCount?: number
+  readonly estimatedCny?: number
+  readonly workflowResolution?: string
   /** Epoch milliseconds, when the event carried one. */
   readonly createdAt?: number
   readonly savedTo?: string
@@ -177,6 +180,9 @@ function videoResultFromMeta(value: unknown): VideoResultPresentation | undefine
     ...(typeof meta.seconds === 'number' ? { seconds: meta.seconds } : {}),
     ...(typeof meta.size === 'string' && meta.size.length > 0 ? { size: meta.size } : {}),
     ...(typeof meta.seed === 'number' ? { seed: meta.seed } : {}),
+    ...(typeof meta.referenceCount === 'number' ? { referenceCount: meta.referenceCount } : {}),
+    ...(typeof meta.estimatedCny === 'number' ? { estimatedCny: meta.estimatedCny } : {}),
+    ...(typeof meta.workflowResolution === 'string' && meta.workflowResolution.length > 0 ? { workflowResolution: meta.workflowResolution } : {}),
     ...(typeof meta.createdAt === 'number' ? { createdAt: meta.createdAt } : {}),
     ...(typeof meta.savedTo === 'string' ? { savedTo: meta.savedTo } : {}),
   }
@@ -190,8 +196,13 @@ function eventTurn(event: EventLike): number | undefined {
 /** Plugin tools whose PTC (run_code) dispatch results are video results. */
 const PTC_VIDEO_TOOL_NAMES: ReadonlySet<string> = new Set(['generate_video', 'videogen_generate_video'])
 
+/** Supported job id shapes: OpenAI `video_<hex>` and AutoDL Art UUIDs. */
+const JOB_ID_SOURCE = '(?:video_[0-9a-f]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+
 /** Job id as this plugin's fixed summary text prints it. */
-const PTC_JOB_PATTERN = /job (video_[0-9a-f]+)/
+const PTC_JOB_PATTERN = new RegExp(`job (${JOB_ID_SOURCE})`, 'i')
+const PTC_FAILED_PATTERN = new RegExp(`^Video job ${JOB_ID_SOURCE} (failed|cancelled|interrupted) \\(`, 'i')
+const PTC_PROGRESS_PATTERN = new RegExp(`^Video job ${JOB_ID_SOURCE} is still ([a-z_]+) \\(`, 'i')
 
 /**
  * Parse a plugin video result from a tool/ptc-dispatch event. PTC run_code
@@ -219,19 +230,26 @@ export function videoResultsFromPtcDispatch(event: EventLike): readonly VideoRes
   if (/^Video ready \(/.test(summaryText)) {
     status = 'completed'
   } else {
-    const failed = summaryText.match(/^Video job video_[0-9a-f]+ (failed|cancelled|interrupted) \(/)
-    const inProgress = summaryText.match(/^Video job video_[0-9a-f]+ is still ([a-z_]+) \(/)
+    const failed = summaryText.match(PTC_FAILED_PATTERN)
+    const inProgress = summaryText.match(PTC_PROGRESS_PATTERN)
     status = failed?.[1] ?? inProgress?.[1]
   }
   if (status === undefined || !JOB_STATUSES.has(status)) return []
   const args = record(data.arguments)
+  const sourcePaths = Array.isArray(args?.source_paths) ? args.source_paths.filter((item): item is string => typeof item === 'string' && item.trim().length > 0) : []
+  const singleRef = typeof args?.source_path === 'string' && args.source_path.trim().length > 0
+    || typeof args?.image_url === 'string' && args.image_url.trim().length > 0
+    || typeof args?.source_attachment_id === 'string' && args.source_attachment_id.trim().length > 0
+  const referenceCount = sourcePaths.length > 0 ? sourcePaths.length : singleRef ? 1 : undefined
   return [{
     jobId,
     status,
     prompt: stringValue(args?.prompt, ''),
+    ...(typeof args?.model === 'string' && args.model.length > 0 ? { model: args.model } : {}),
     ...(typeof args?.seconds === 'number' ? { seconds: args.seconds } : {}),
     ...(typeof args?.size === 'string' ? { size: args.size } : {}),
     ...(typeof args?.seed === 'number' ? { seed: args.seed } : {}),
+    ...(referenceCount === undefined ? {} : { referenceCount }),
   }]
 }
 

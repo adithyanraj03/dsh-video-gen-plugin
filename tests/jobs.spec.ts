@@ -200,5 +200,36 @@ describe('VideoJobStore', () => {
     expect(history.jobs.some(job => job.id === 'video_abc')).toBe(true)
     expect(history.jobs.length).toBeGreaterThan(0)
   })
+
+  it('propagates multiple references, workflowResolution, mode, and estimatedCny into record and view', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'video-jobs-'))
+    const { client } = fakeClient(['in_progress'])
+    const store = new VideoJobStore({ dir, client: async () => client, sleep: noSleep })
+    const submitted = await store.submit({
+      model: 'wf-h3',
+      prompt: 'multi-ref shot',
+      seconds: 5,
+      size: '1280x704',
+      enhance: false,
+      references: [
+        { data: new Uint8Array([1, 2]), mediaType: 'image/png', name: 'ref1.png' },
+        { data: new Uint8Array([3, 4]), mediaType: 'image/png', name: 'ref2.png' },
+        { data: new Uint8Array([5, 6]), mediaType: 'image/png', name: 'ref3.png' },
+      ],
+      resolutionOverride: '480p横',
+      mode: '高速模式',
+      estimatedCny: 0.9,
+      workflowResolution: '480p横',
+    })
+    expect(submitted.fromPicture).toBe(true)
+    expect(submitted.referenceCount).toBe(3)
+    expect(submitted.estimatedCny).toBe(0.9)
+    expect(submitted.workflowResolution).toBe('480p横')
+
+    const view = toJobView(submitted)
+    expect(view.referenceCount).toBe(3)
+    expect(view.estimatedCny).toBe(0.9)
+    expect(view.workflowResolution).toBe('480p横')
+  })
 })
 

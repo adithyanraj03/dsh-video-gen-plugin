@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest'
 import {
   buildCreateBody,
   buildReferenceForm,
+  cancelVideo,
   createClient,
   createVideo,
   describeJob,
   describeJobFailure,
   downloadContent,
+  getModels,
+  getVideo,
+  listVideos,
   mapFailure,
   parseJob,
   pollDelay,
@@ -233,6 +237,54 @@ describe('pollDelay', () => {
     expect(pollDelay(3, 3000)).toBe(24000)
     expect(pollDelay(9, 3000)).toBe(24000)
     expect(pollDelay(9, 20000)).toBe(30000)
+  })
+})
+
+describe('apiFormat detection and dispatch', () => {
+  it('auto-detects autodl-h3 from autodl.art URLs and keeps openai for others', () => {
+    expect(createClient({ baseURL: 'https://autodl.art', token: 't' }).apiFormat).toBe('autodl-h3')
+    expect(createClient({ baseURL: 'https://www.autodl.art/', token: 't' }).apiFormat).toBe('autodl-h3')
+    expect(createClient({ baseURL: 'https://video.test/v1', token: 't' }).apiFormat).toBe('openai')
+    expect(createClient({ baseURL: 'https://autodl.art', token: 't', apiFormat: 'openai' }).apiFormat).toBe('openai')
+    expect(createClient({ baseURL: 'https://proxy.test', token: 't', apiFormat: 'autodl-h3' }).apiFormat).toBe('autodl-h3')
+  })
+
+  it('dispatches createVideo, getVideo, listVideos, cancelVideo, getModels, and downloadContent to AutoDL H3', async () => {
+    const fake = fakeFetch((url) => {
+      if (url.endsWith('/list')) {
+        return new Response(JSON.stringify({ code: 'Success', data: [{ workflow_id: 'minimax_h3_lightx2v_no_pic' }] }), { status: 200 })
+      }
+      if (url.includes('/comfyui_workflow/minimax_h3_lightx2v_no_pic')) {
+        return new Response(JSON.stringify({ code: 'Success', data: { task_id: 'bf8c1056-1234-4abc-8def-0123456789ab' } }), { status: 200 })
+      }
+      if (url.includes('/result/')) {
+        return new Response(JSON.stringify({
+          code: 'Success',
+          data: { status: 'SUCCESS', results: [{ type: 'video', url: 'https://cg-comfyui-prod.tos-cn-beijing.volces.com/out.mp4' }] },
+        }), { status: 200 })
+      }
+      if (url.startsWith('https://cg-comfyui-prod.tos-cn-beijing.volces.com/')) {
+        return new Response(new Uint8Array([10, 20, 30]), { status: 200, headers: { 'content-length': '3' } })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const client = createClient({ baseURL: 'https://autodl.art', token: 'raw-tok', fetchFn: fake.fetchFn })
+    expect(await getModels(client)).toEqual(['minimax_h3_lightx2v_no_pic'])
+    const created = await createVideo(client, { model: 'minimax_h3_lightx2v_no_pic', prompt: 'glass whale', seconds: 5 })
+    expect(created.id).toBe('bf8c1056-1234-4abc-8def-0123456789ab')
+    expect(created.status).toBe('queued')
+    const polled = await getVideo(client, created.id)
+    expect(polled.status).toBe('completed')
+    expect(await listVideos(client)).toEqual([])
+    await expect(cancelVideo(client, created.id)).resolves.toBeUndefined()
+    const bytes = await downloadContent(client, created.id, { maxBytes: 1024 })
+    expect([...bytes]).toEqual([10, 20, 30])
+    await expect(downloadContent(client, created.id, { kind: 'thumbnail', maxBytes: 1024 })).rejects.toMatchObject({
+      status: 404,
+      code: 'no_thumbnail',
+      retryable: false,
+    })
   })
 })
 

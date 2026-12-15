@@ -151,12 +151,49 @@ describe('credential naming', () => {
 
 describe('tool names', () => {
   it('claims the generic family by default', () => {
-    expect(toolNames(resolved({}))).toEqual({ generate: 'generate_video', status: 'check_video', cancel: 'cancel_video' })
+    expect(toolNames(resolved({}))).toEqual({
+      prepare: 'prepare_video',
+      generate: 'generate_video',
+      status: 'check_video',
+      cancel: 'cancel_video',
+    })
   })
 
   it('namespaces the tool names when asked', () => {
-    const prefixed = { generate: 'videogen_generate_video', status: 'videogen_check_video', cancel: 'videogen_cancel_video' }
+    const prefixed = {
+      prepare: 'videogen_prepare_video',
+      generate: 'videogen_generate_video',
+      status: 'videogen_check_video',
+      cancel: 'videogen_cancel_video',
+    }
     expect(toolNames(resolved({ toolNameSet: 'prefixed' }))).toEqual(prefixed)
+  })
+})
+
+describe('AutoDL and confirmation config fields', () => {
+  it('defaults requireUserConfirm to true, maxEstimatedCny to 2.0, and apiFormat to auto', () => {
+    const config = resolved({ connections: [endpoint()] })
+    expect(config.requireUserConfirm).toBe(true)
+    expect(config.maxEstimatedCny).toBe(2.0)
+    const target = resolveVideoTarget(config)
+    expect(target.apiFormat).toBe('auto')
+    expect(target.requireUserConfirm).toBe(true)
+    expect(target.maxEstimatedCny).toBe(2.0)
+  })
+
+  it('propagates per-connection apiFormat/requireUserConfirm and validates maxEstimatedCny range', () => {
+    const config = resolved({
+      connections: [endpoint({ baseUrl: 'https://autodl.art', apiFormat: 'autodl-h3', requireUserConfirm: false })],
+      requireUserConfirm: true,
+      maxEstimatedCny: 5.5,
+    })
+    const target = resolveVideoTarget(config)
+    expect(target.apiFormat).toBe('autodl-h3')
+    expect(target.requireUserConfirm).toBe(false)
+    expect(target.maxEstimatedCny).toBe(5.5)
+
+    expect(() => Config({ maxEstimatedCny: 0.01 } as never)).toThrow()
+    expect(() => Config({ maxEstimatedCny: 51 } as never)).toThrow()
   })
 })
 

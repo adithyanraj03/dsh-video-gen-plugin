@@ -47,15 +47,27 @@ export type VideoCardProps = PropsRuntime<'tool.call.toolview'> & InjectFace<Vid
 interface VideoMeta {
   kind?: string
   jobId?: string
+  planId?: string
   status?: string
   prompt?: string
   seconds?: number
   size?: string
+  resolution?: string
+  workflowResolution?: string
+  mode?: string
   model?: string
   createdAt?: number
   stage?: string
   queuePosition?: number
   seed?: number
+  referenceCount?: number
+  referenceSources?: string[]
+  estimatedCny?: number
+  worstCny?: number
+  window?: string
+  workflowStage?: string
+  containerId?: string
+  promptChars?: number
   videoName?: string
   thumbName?: string
   savedTo?: string
@@ -71,6 +83,9 @@ const TEXT = {
     cancelled: 'Cancelled',
     interrupted: 'Interrupted',
     ready: 'Video',
+    awaitingChoice: 'Awaiting choice',
+    preflight: 'Preflight checklist',
+    plan: 'Plan',
     progress: 'progress',
     queue: 'queue',
     stage: 'stage',
@@ -82,6 +97,8 @@ const TEXT = {
     cancelling: 'Cancelling…',
     processing: 'Processing…',
     seed: 'seed',
+    refs: (count: number) => `${String(count)} ref${count === 1 ? '' : 's'}`,
+    worst: 'max',
     promoted: 'Video is shown in the conversation',
   },
   zh: {
@@ -91,6 +108,9 @@ const TEXT = {
     cancelled: '已取消',
     interrupted: '已中断',
     ready: '视频',
+    awaitingChoice: '待用户确认',
+    preflight: '生成前核对单',
+    plan: '预案',
     progress: '进度',
     queue: '队列',
     stage: '阶段',
@@ -102,6 +122,8 @@ const TEXT = {
     cancelling: '取消中…',
     processing: '处理中…',
     seed: '种子',
+    refs: (count: number) => `${String(count)} 图参考`,
+    worst: '峰值',
     promoted: '视频已显示在对话中',
   },
 } as const
@@ -142,6 +164,16 @@ const STYLE = {
   logRow: { fontSize: 11, opacity: 0.4, fontVariantNumeric: 'tabular-nums' as const, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
   listRow: { display: 'flex', gap: 8, fontSize: 12, padding: '4px 0', borderBottom: '1px solid rgba(127,127,127,0.15)' },
   notice: { fontSize: 12, opacity: 0.75, color: 'var(--dsh-text-secondary, #9aa3b2)' },
+  prepareBox: {
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: 6,
+    padding: '10px 12px',
+    borderRadius: 10,
+    border: '1px solid rgba(127,127,127,0.28)',
+    background: 'rgba(127,127,127,0.06)',
+  },
+  chipGroup: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' as const },
 } as const
 
 /** Read the tool result card metadata from either block shape the host offers. */
@@ -153,7 +185,7 @@ export function readVideoMeta(block: unknown): VideoMeta | undefined {
   for (const candidate of [record.meta, fromResult]) {
     if (typeof candidate === 'object' && candidate !== null) {
       const meta = candidate as VideoMeta
-      if (meta.jobId !== undefined || Array.isArray(meta.jobs)) return meta
+      if (meta.jobId !== undefined || meta.planId !== undefined || Array.isArray(meta.jobs)) return meta
     }
   }
   return undefined
@@ -365,6 +397,27 @@ function VideoSheet({ job, jobId, autoplay }: { job: VideoJobView; jobId: string
   return <div ref={hostRef} style={STYLE.sheetHost} />
 }
 
+/** Compact badges for model/workflow, multi-image reference count, and CNY estimate. */
+function DetailBadges({ model, referenceCount, estimatedCny, lang }: {
+  model?: string | undefined
+  referenceCount?: number | undefined
+  estimatedCny?: number | undefined
+  lang: Lang
+}): JSX.Element | null {
+  const text = TEXT[lang]
+  const hasModel = typeof model === 'string' && model.length > 0
+  const hasRefs = typeof referenceCount === 'number' && referenceCount > 0
+  const hasCost = typeof estimatedCny === 'number' && estimatedCny > 0
+  if (!hasModel && !hasRefs && !hasCost) return null
+  return (
+    <span style={STYLE.chipGroup}>
+      {hasModel ? <span style={STYLE.badge}>{model}</span> : null}
+      {hasRefs ? <span style={STYLE.badge}>{text.refs(referenceCount)}</span> : null}
+      {hasCost ? <span style={STYLE.badge}>~¥{estimatedCny.toFixed(2)}</span> : null}
+    </span>
+  )
+}
+
 /** One line under the sheet while a job runs: `size · Ns · seed N` plus cancel. */
 function MetaRow({ job, meta, lang, cancelling, canCancel, onCancel }: {
   job: VideoJobView | undefined
@@ -375,12 +428,16 @@ function MetaRow({ job, meta, lang, cancelling, canCancel, onCancel }: {
   onCancel: () => void
 }): JSX.Element {
   const text = TEXT[lang]
-  const size = job?.size ?? meta.size ?? ''
+  const size = job?.workflowResolution ?? meta.workflowResolution ?? meta.resolution ?? job?.size ?? meta.size ?? ''
   const seconds = job?.seconds ?? meta.seconds
   const seed = job?.seed ?? meta.seed
+  const referenceCount = job?.referenceCount ?? meta.referenceCount
+  const estimatedCny = job?.estimatedCny ?? meta.estimatedCny
   const parts: string[] = []
   if (size.length > 0) parts.push(size)
   if (seconds !== undefined && seconds > 0) parts.push(`${String(seconds)}s`)
+  if (referenceCount !== undefined && referenceCount > 0) parts.push(text.refs(referenceCount))
+  if (estimatedCny !== undefined && estimatedCny > 0) parts.push(`~¥${estimatedCny.toFixed(2)}`)
   if (seed !== undefined) parts.push(`${text.seed} ${String(seed)}`)
   return (
     <div style={STYLE.metaRow}>
@@ -420,6 +477,7 @@ function statusLabel(lang: Lang, status: string | undefined): string {
     case 'failed': return text.failed
     case 'cancelled': return text.cancelled
     case 'interrupted': return text.interrupted
+    case 'awaiting_user_choice': return text.awaitingChoice
     case 'in_progress': return text.stillWorking
     default: return text.stillWorking
   }
@@ -429,11 +487,46 @@ function MediaLine({ meta, lang }: { meta: VideoMeta; lang: Lang }): JSX.Element
   const text = TEXT[lang]
   const parts: string[] = []
   if (meta.seconds !== undefined) parts.push(`${String(meta.seconds)}s`)
-  if (meta.size !== undefined && meta.size.length > 0) parts.push(meta.size)
+  const res = meta.workflowResolution ?? meta.resolution ?? meta.size
+  if (res !== undefined && res.length > 0) parts.push(res)
+  if (meta.referenceCount !== undefined && meta.referenceCount > 0) parts.push(text.refs(meta.referenceCount))
+  if (meta.estimatedCny !== undefined && meta.estimatedCny > 0) parts.push(`~¥${meta.estimatedCny.toFixed(2)}`)
   if (meta.savedTo !== undefined) parts.push(`${text.saved}: ${meta.savedTo}`)
   else if (meta.jobId !== undefined) parts.push(text.stored)
   if (parts.length === 0) return null
   return <div style={STYLE.meta}>{parts.join(' · ')}</div>
+}
+
+/** Preflight checklist card for `prepare_video` (canvas-free, awaiting user confirmation). */
+function PrepareCardView({ meta, lang }: { meta: VideoMeta; lang: Lang }): JSX.Element {
+  const text = TEXT[lang]
+  const specs: string[] = []
+  if (meta.seconds !== undefined) specs.push(`${String(meta.seconds)}s`)
+  const res = meta.resolution ?? meta.workflowResolution ?? meta.size
+  if (res !== undefined && res.length > 0) specs.push(res)
+  if (meta.mode !== undefined && meta.mode.length > 0) specs.push(meta.mode)
+  if (meta.worstCny !== undefined && meta.worstCny > 0 && meta.worstCny !== meta.estimatedCny) {
+    specs.push(`${text.worst} ¥${meta.worstCny.toFixed(2)}`)
+  }
+  if (meta.workflowStage !== undefined && meta.workflowStage.length > 0) specs.push(meta.workflowStage)
+  if (meta.containerId !== undefined && meta.containerId.length > 0) specs.push(meta.containerId)
+  if (meta.planId !== undefined) specs.push(`${text.plan}: ${meta.planId}`)
+  return (
+    <div style={STYLE.prepareBox}>
+      <div style={STYLE.header}>
+        <span style={STYLE.badge}>{text.awaitingChoice}</span>
+        <DetailBadges
+          model={meta.model}
+          referenceCount={meta.referenceCount}
+          estimatedCny={meta.estimatedCny}
+          lang={lang}
+        />
+        <span style={STYLE.meta}>{text.preflight}</span>
+      </div>
+      {specs.length > 0 ? <div style={STYLE.meta}>{specs.join(' · ')}</div> : null}
+      {meta.prompt !== undefined && meta.prompt.length > 0 ? <p style={STYLE.prompt}>{meta.prompt}</p> : null}
+    </div>
+  )
 }
 
 /** The single-job card: sheet or player, the status rows while running, and detail. */
@@ -500,17 +593,31 @@ function VideoCardView({ meta, lang, note }: { meta: VideoMeta; lang: Lang; note
   const history = log.slice(0, -1).slice(-4)
   const current = log.length > 0 ? log[log.length - 1]!.text : describeJob(job !== undefined ? toPanelJob(job) : undefined)
 
+  const resolvedMeta: VideoMeta = {
+    ...meta,
+    ...(job?.model !== undefined && job.model.length > 0 ? { model: job.model } : {}),
+    ...(job?.referenceCount !== undefined ? { referenceCount: job.referenceCount } : {}),
+    ...(job?.estimatedCny !== undefined ? { estimatedCny: job.estimatedCny } : {}),
+    ...(job?.workflowResolution !== undefined ? { workflowResolution: job.workflowResolution } : {}),
+  }
+
   return (
     <div style={STYLE.card}>
       <div style={STYLE.header}>
         <span style={STYLE.badge}>{statusLabel(lang, status)}</span>
+        <DetailBadges
+          model={resolvedMeta.model}
+          referenceCount={resolvedMeta.referenceCount}
+          estimatedCny={resolvedMeta.estimatedCny}
+          lang={lang}
+        />
         {meta.prompt !== undefined && meta.prompt.length > 0 ? <p style={STYLE.prompt}>{meta.prompt}</p> : null}
       </div>
       {job !== undefined ? <VideoSheet job={job} jobId={jobId} autoplay={meta.kind === 'dsh-video-gen'} /> : null}
       {rendering ? (
         <>
-          <MetaRow job={job} meta={meta} lang={lang} cancelling={cancelling} canCancel={jobId !== undefined} onCancel={cancelJob} />
-          <ProcessingRow job={job} meta={meta} lang={lang} />
+          <MetaRow job={job} meta={resolvedMeta} lang={lang} cancelling={cancelling} canCancel={jobId !== undefined} onCancel={cancelJob} />
+          <ProcessingRow job={job} meta={resolvedMeta} lang={lang} />
           {history.length > 0 ? (
             <div style={STYLE.logList}>
               {history.map(line => (
@@ -522,7 +629,7 @@ function VideoCardView({ meta, lang, note }: { meta: VideoMeta; lang: Lang; note
         </>
       ) : null}
       {failedLike ? <div style={STYLE.error}>{error ?? text.failed}</div> : null}
-      {(ready || failedLike) ? <MediaLine meta={meta} lang={lang} /> : null}
+      {(ready || failedLike) ? <MediaLine meta={resolvedMeta} lang={lang} /> : null}
     </div>
   )
 }
@@ -559,6 +666,9 @@ export function VideoResultCard(props: VideoCardProps) {
   const lang: Lang = props.lang ?? 'en'
   const meta = readVideoMeta(props.block)
   if (meta !== undefined) {
+    if (meta.kind === 'dsh-video-gen-prepare' || (meta.planId !== undefined && meta.jobId === undefined)) {
+      return <PrepareCardView meta={meta} lang={lang} />
+    }
     if (props.promoted === true && meta.kind === 'dsh-video-gen' && meta.jobId !== undefined) {
       return <PromotedResultNotice lang={lang} />
     }
@@ -646,6 +756,9 @@ export function videoMetaFromPresentation(result: VideoResultPresentation): Vide
     ...(result.seconds === undefined ? {} : { seconds: result.seconds }),
     ...(result.size === undefined ? {} : { size: result.size }),
     ...(result.seed === undefined ? {} : { seed: result.seed }),
+    ...(result.referenceCount === undefined ? {} : { referenceCount: result.referenceCount }),
+    ...(result.estimatedCny === undefined ? {} : { estimatedCny: result.estimatedCny }),
+    ...(result.workflowResolution === undefined ? {} : { workflowResolution: result.workflowResolution }),
     ...(result.createdAt === undefined ? {} : { createdAt: result.createdAt }),
     ...(result.savedTo === undefined ? {} : { savedTo: result.savedTo }),
   }

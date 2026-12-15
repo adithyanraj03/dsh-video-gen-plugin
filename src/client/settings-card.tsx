@@ -19,6 +19,7 @@ import {
   SIZE_TIER_VALUES,
   connectionSlug,
   defaultKeyRef,
+  type ApiFormat,
   type Orientation,
   type SettingsHealth,
 } from '../shared.js'
@@ -30,6 +31,7 @@ interface DraftConnection {
   label?: string | undefined
   baseUrl: string
   model: string
+  apiFormat?: ApiFormat | undefined
   apiKeyRef?: string | undefined
   seconds?: number | undefined
   size?: string | undefined
@@ -52,6 +54,8 @@ export interface VideoSettings {
   workspaceFolder?: string | undefined
   saveThumbnail?: boolean | undefined
   toolNameSet?: 'generic' | 'prefixed' | undefined
+  requireUserConfirm?: boolean | undefined
+  maxEstimatedCny?: number | undefined
 }
 
 export interface SettingsScopeSnapshot<T> {
@@ -156,6 +160,7 @@ export function normalizeDraft(value: VideoSettings | undefined): VideoSettings 
     label: textOf(row.label),
     baseUrl: textOf(row.baseUrl),
     model: textOf(row.model),
+    ...(row.apiFormat === undefined ? {} : { apiFormat: row.apiFormat }),
     apiKeyRef: textOf(row.apiKeyRef),
     ...(row.seconds === undefined ? {} : { seconds: row.seconds }),
     ...((row.size ?? '').trim() === '' ? {} : { size: textOf(row.size) }),
@@ -175,6 +180,8 @@ export function normalizeDraft(value: VideoSettings | undefined): VideoSettings 
     saveThumbnail: value?.saveThumbnail !== false,
     workspaceFolder: textOf(value?.workspaceFolder) || 'videos',
     toolNameSet: value?.toolNameSet === 'prefixed' ? 'prefixed' : 'generic',
+    requireUserConfirm: value?.requireUserConfirm !== false,
+    ...(value?.maxEstimatedCny === undefined ? {} : { maxEstimatedCny: value.maxEstimatedCny }),
   }
 }
 
@@ -310,7 +317,12 @@ export function VideoSettingsCard(props: SettingsCardProps) {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ baseUrl: row.baseUrl ?? '', apiKeyRef: ref, keyValue: keyInputs[ref]?.trim() ?? '' }),
+        body: JSON.stringify({
+          baseUrl: row.baseUrl ?? '',
+          apiFormat: row.apiFormat ?? 'auto',
+          apiKeyRef: ref,
+          keyValue: keyInputs[ref]?.trim() ?? '',
+        }),
       })
       const body = await response.json() as { ok?: boolean; models?: string[]; message?: string; code?: string }
       if (body.ok !== true) throw new Error(body.message ?? body.code ?? 'the endpoint did not answer')
@@ -336,6 +348,7 @@ export function VideoSettingsCard(props: SettingsCardProps) {
         label: (row.label ?? '').trim(),
         baseUrl: row.baseUrl.trim().replace(/\/+$/, ''),
         model: row.model.trim(),
+        ...(row.apiFormat === undefined ? {} : { apiFormat: row.apiFormat }),
         apiKeyRef: (row.apiKeyRef ?? '').trim(),
         ...(row.seconds === undefined ? {} : { seconds: row.seconds }),
         ...((row.size ?? '').trim() === '' ? {} : { size: (row.size ?? '').trim() }),
@@ -354,6 +367,8 @@ export function VideoSettingsCard(props: SettingsCardProps) {
       await writeSetting(scope, 'workspaceFolder', (draft.workspaceFolder ?? 'videos').trim())
       await writeSetting(scope, 'negativePrompt', (draft.negativePrompt ?? '').trim())
       await writeSetting(scope, 'toolNameSet', draft.toolNameSet === 'prefixed' ? 'prefixed' : 'generic')
+      await writeSetting(scope, 'requireUserConfirm', draft.requireUserConfirm !== false)
+      if (draft.maxEstimatedCny !== undefined) await writeSetting(scope, 'maxEstimatedCny', draft.maxEstimatedCny)
       lastStored.current = JSON.stringify(normalizeDraft({ ...draft, connections: clean }))
       setMessage({ tone: 'ok', text: 'Settings saved. Tool calls use the selected endpoint from the next turn.' })
     } catch (error) {
@@ -369,9 +384,9 @@ export function VideoSettingsCard(props: SettingsCardProps) {
       <header>
         <h2 style={S.heading}>Video generation</h2>
         <p style={S.lead}>
-          Bring your own video endpoint. Each endpoint needs a base URL, a bearer key, and a model; the Agent uses the
-          endpoint marked below. The endpoint must speak the OpenAI-style asynchronous video API:
-          <code> POST /videos</code>, <code>GET /videos/&#123;id&#125;</code>, <code>GET /videos/&#123;id&#125;/content</code>.
+          Bring your own video endpoint. Supports OpenAI-style <code>/v1</code> (<code>POST /videos</code>,{' '}
+          <code>GET /videos/&#123;id&#125;</code>, <code>GET /videos/&#123;id&#125;/content</code>) and{' '}
+          <strong>AutoDL Art</strong> (<code>https://autodl.art</code> with credential <code>AUTODL_TOKEN</code>).
         </p>
         {readOnly ? <p style={S.warn}>This host does not accept settings writes from the page; edit the plugin config instead.</p> : null}
         {health?.settings === 'live' && health.liveSchema === false
@@ -452,22 +467,37 @@ export function VideoSettingsCard(props: SettingsCardProps) {
                         <input
                           style={{ ...S.input, ...S.mono }}
                           value={row.apiKeyRef ?? ''}
-                          placeholder={`${KEY_REF_PREFIX}${defaultKeyRef(row.id)}`}
+                          placeholder={`AUTODL_TOKEN or ${KEY_REF_PREFIX}${defaultKeyRef(row.id)}`}
                           onChange={event => setRow(index, { apiKeyRef: event.target.value })}
                         />
                       </label>
                     </div>
 
-                    <label style={S.field}>
-                      <span style={S.label}>Endpoint / Base URL</span>
-                      <input
-                        style={{ ...S.input, ...S.mono }}
-                        value={row.baseUrl ?? ''}
-                        placeholder="https://your-host/v1"
-                        onChange={event => setRow(index, { baseUrl: event.target.value })}
-                      />
-                      <span style={S.hint}>The API root including its version prefix; the plugin calls /videos and /models under it.</span>
-                    </label>
+                    <div style={S.grid2}>
+                      <label style={S.field}>
+                        <span style={S.label}>Endpoint / Base URL</span>
+                        <input
+                          style={{ ...S.input, ...S.mono }}
+                          value={row.baseUrl ?? ''}
+                          placeholder="https://your-host/v1 or https://autodl.art"
+                          onChange={event => setRow(index, { baseUrl: event.target.value })}
+                        />
+                        <span style={S.hint}>OpenAI /v1 (https://host/v1) or AutoDL Art (https://autodl.art + AUTODL_TOKEN).</span>
+                      </label>
+                      <label style={S.field}>
+                        <span style={S.label}>API format</span>
+                        <select
+                          style={S.input}
+                          value={row.apiFormat ?? 'auto'}
+                          onChange={event => setRow(index, { apiFormat: event.target.value as ApiFormat })}
+                        >
+                          <option value="auto">auto (detect by URL)</option>
+                          <option value="openai">openai (/v1/videos)</option>
+                          <option value="autodl-h3">autodl-h3 (AutoDL Art)</option>
+                        </select>
+                        <span style={S.hint}>Probe AutoDL Art to list available H3 workflows.</span>
+                      </label>
+                    </div>
 
                     <div style={S.field}>
                       <span style={S.label}>API key</span>
@@ -695,20 +725,40 @@ export function VideoSettingsCard(props: SettingsCardProps) {
 
       <section>
         <h3 style={S.sectionTitle}>Interface</h3>
-        <label style={{ ...S.field, marginTop: 10, maxWidth: 320 }}>
+        <label style={{ ...S.field, marginTop: 10, maxWidth: 420 }}>
           <span style={S.hint}>Tool names</span>
           <select
             style={S.input}
             value={draft.toolNameSet ?? 'generic'}
             onChange={event => setDraft(current => ({ ...current, toolNameSet: event.target.value === 'prefixed' ? 'prefixed' : 'generic' }))}
           >
-            <option value="generic">generate_video / check_video / cancel_video</option>
-            <option value="prefixed">videogen_generate_video / videogen_check_video / videogen_cancel_video</option>
+            <option value="generic">prepare_video / generate_video / check_video / cancel_video</option>
+            <option value="prefixed">videogen_prepare_video / videogen_generate_video / videogen_check_video / videogen_cancel_video</option>
           </select>
           <span style={S.hint}>
             Tool names are global: use the prefixed family when another plugin already owns a verb. Changing this needs a
             host restart.
           </span>
+        </label>
+        <label style={{ ...S.inline, marginTop: 12, fontSize: 12 }}>
+          <input
+            type="checkbox"
+            checked={draft.requireUserConfirm !== false}
+            onChange={event => setDraft(current => ({ ...current, requireUserConfirm: event.target.checked }))}
+          />
+          Require user confirmation (prepare_video + plan_id) before submitting paid video renders
+        </label>
+        <label style={{ ...S.field, marginTop: 10, maxWidth: 240 }}>
+          <span style={S.hint}>Max estimated cost (CNY, optional)</span>
+          <input
+            style={S.input}
+            type="number"
+            min={0}
+            step="0.1"
+            value={draft.maxEstimatedCny ?? ''}
+            placeholder="no limit"
+            onChange={event => setDraft(current => ({ ...current, maxEstimatedCny: numberOr(event.target.value) }))}
+          />
         </label>
       </section>
 
